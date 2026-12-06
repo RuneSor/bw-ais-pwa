@@ -1,5 +1,5 @@
 // Bump CACHE on every published change, otherwise iOS may keep showing the old version.
-const CACHE = 'bwais-v1';
+const CACHE = 'bwais-v2';
 const APP_SHELL = [
   './',
   './index.html',
