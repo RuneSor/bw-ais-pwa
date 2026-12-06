@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+<html lang="no">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AIS-kart</title>
+<meta name="description" content="Søk opp fartøy og se AIS-posisjon og spor på kart. Data fra Kystverket via BarentsWatch.">
+<meta name="theme-color" content="#0b3a5c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="AIS-kart">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css"
+      integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous">
+<style>
+  :root {
+    --bg: #ffffff;
+    --fg: #16202a;
+    --muted: #5b6670;
+    --line: #d8dde2;
+    --brand: #0b3a5c;
+    --accent: #d83a00;
+    --error: #ba0517;
+    --radius: 12px;
+    --shadow: 0 2px 12px rgba(0, 0, 0, .18);
+    --top: env(safe-area-inset-top, 0px);
+    --bottom: env(safe-area-inset-bottom, 0px);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: var(--fg); }
+  body { overflow: hidden; }
+  button, input { font: inherit; color: inherit; }
+  [hidden] { display: none !important; }
+
+  #map { position: fixed; inset: 0; background: #aad3df; }
+
+  /* Search bar */
+  #top {
+    position: fixed; z-index: 1000; left: 0; right: 0; top: 0;
+    padding: calc(var(--top) + 8px) 10px 8px; pointer-events: none;
+    display: grid; grid-template-columns: minmax(0, 480px) 1fr auto; gap: 8px; align-items: start;
+  }
+  #searchForm {
+    pointer-events: auto; display: flex; gap: 6px; grid-column: 1;
+    background: var(--bg); border-radius: var(--radius); box-shadow: var(--shadow); padding: 6px;
+  }
+  #q { flex: 1; min-width: 0; border: 0; padding: 8px 10px; font-size: 16px; outline: none; background: transparent; }
+  .btn {
+    border: 0; border-radius: 8px; padding: 8px 14px; background: var(--brand); color: #fff; cursor: pointer;
+    min-height: 40px;
+  }
+  .btn.secondary { background: #eef1f4; color: var(--fg); }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .icon-btn {
+    border: 0; background: var(--bg); width: 44px; height: 44px; border-radius: 10px; box-shadow: var(--shadow);
+    cursor: pointer; font-size: 20px; display: grid; place-items: center;
+  }
+
+  /* Messages and results under the search bar */
+  #below { pointer-events: auto; grid-column: 1; grid-row: 2; }
+  .card { background: var(--bg); border-radius: var(--radius); box-shadow: var(--shadow); }
+  #msg { padding: 10px 12px; }
+  #msg.error { color: var(--error); }
+  #results { list-style: none; margin: 0; padding: 4px 0; max-height: 50vh; overflow: auto; }
+  #results button {
+    display: block; width: 100%; text-align: left; border: 0; background: none; padding: 10px 12px; cursor: pointer;
+  }
+  #results button:hover, #results button:focus { background: #f2f5f8; }
+  .r-name { font-weight: 600; }
+  .r-meta { font-size: 13px; color: var(--muted); }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
+
+  /* Settings (right side) */
+  #tools { grid-column: 3; grid-row: 1 / span 2; pointer-events: auto; position: relative; }
+  #tools .icon-btn { width: 52px; height: 52px; }
+  #settings { position: absolute; right: 0; top: 60px; padding: 10px 12px; width: 250px; max-height: calc(100vh - 140px); overflow: auto; }
+  #settings h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 6px 0; }
+  .toggle { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; cursor: pointer; }
+  .toggle input { width: 20px; height: 20px; accent-color: var(--brand); }
+  .radio { display: flex; align-items: center; gap: 8px; padding: 4px 0; cursor: pointer; }
+  .radio input { accent-color: var(--brand); }
+  #areaInfo { font-size: 13px; color: var(--muted); margin-top: 4px; }
+  .legend { font-size: 13px; color: var(--muted); display: grid; grid-template-columns: 1fr 1fr; gap: 2px 8px; margin-top: 4px; }
+
+  /* Vessel details (bottom sheet on phones, panel on wider screens) */
+  #details {
+    position: fixed; z-index: 1000; left: 0; right: 0; bottom: 0;
+    padding: 14px 16px calc(var(--bottom) + 14px); border-radius: var(--radius) var(--radius) 0 0;
+    max-height: 60vh; overflow: auto;
+  }
+  #details header { display: flex; align-items: start; justify-content: space-between; gap: 10px; }
+  #details h1 { font-size: 18px; margin: 0; }
+  #details .sub { color: var(--muted); font-size: 13px; }
+  #details dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin: 12px 0; }
+  #details dt { color: var(--muted); }
+  #details dd { margin: 0; }
+  #details .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  #details .row .toggle { padding: 0; gap: 6px; }
+  .close { border: 0; background: none; font-size: 22px; line-height: 1; cursor: pointer; padding: 2px 6px; color: var(--muted); }
+  @media (min-width: 760px) {
+    #details { left: 10px; right: auto; bottom: calc(var(--bottom) + 28px); width: 340px; border-radius: var(--radius); }
+  }
+
+  #spinner {
+    position: fixed; z-index: 1001; left: 50%; top: 50%; width: 36px; height: 36px; margin: -18px;
+    border: 4px solid rgba(11, 58, 92, .2); border-top-color: var(--brand); border-radius: 50%;
+    animation: spin .8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .leaflet-control-attribution { font-size: 11px; }
+  .vessel-icon { background: none; border: 0; }
+</style>
+</head>
+<body>
+<div id="map" role="application" aria-label="Kart"></div>
+
+<!-- Everything inside #root is redrawn by render(); the map stays outside. -->
+<div id="root">
+  <div id="top">
+    <form id="searchForm" role="search">
+      <input id="q" type="search" placeholder="Fartøynavn eller MMSI" aria-label="Fartøynavn eller MMSI"
+             autocomplete="off" autocapitalize="characters" enterkeyhint="search">
+      <button class="btn" id="searchBtn" type="submit">Søk</button>
+    </form>
+    <div id="below">
+      <div id="msg" class="card" role="status" hidden></div>
+      <div id="resultsCard" class="card" hidden>
+        <div class="r-meta" id="resultsLabel" style="padding: 8px 12px 0"></div>
+        <ul id="results"></ul>
+      </div>
+    </div>
+    <div id="tools">
+      <button class="icon-btn" id="settingsBtn" type="button" aria-label="Innstillinger" aria-expanded="false">☰</button>
+      <div id="settings" class="card" hidden>
+        <h2>Fartøy i kartet</h2>
+        <label class="toggle">Vis fartøy i utsnittet <input type="checkbox" id="showArea"></label>
+        <label class="toggle">Kun fartøy i fart <input type="checkbox" id="onlyMoving"></label>
+        <div id="areaInfo"></div>
+        <div class="legend" id="legend"></div>
+        <h2>Bakgrunnskart</h2>
+        <div id="baseLayers"></div>
+        <label class="toggle">Sjømerker (OpenSeaMap) <input type="checkbox" id="seamarks"></label>
+      </div>
+    </div>
+  </div>
+
+  <section id="details" class="card" hidden aria-live="polite">
+    <header>
+      <div>
+        <h1 id="dName"></h1>
+        <div class="sub" id="dSub"></div>
+      </div>
+      <button class="close" id="closeDetails" type="button" aria-label="Lukk">×</button>
+    </header>
+    <dl id="dList"></dl>
+    <div class="row">
+      <label class="toggle"><input type="checkbox" id="showTrack"> Spor siste 24 t</label>
+      <label class="toggle"><input type="checkbox" id="autoRefresh"> Oppdater hvert minutt</label>
+      <button class="btn secondary" id="refreshBtn" type="button">Oppdater nå</button>
+    </div>
+  </section>
+
+  <div id="spinner" hidden aria-label="Laster"></div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"
+        integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
+<script>
+'use strict';
+
+// ---------- Config ----------
+
+// Open REST API on the Salesforce site "AIS API" (repo bw-ais, class AisApi).
+const API = 'https://orgfarm-c6ca5897d9-dev-ed.develop.my.salesforce-sites.com/ais/services/apexrest/ais/v1';
+const REFRESH_MS = 60000;
+const AREA_MIN_ZOOM = 8;
+const AREA_DEBOUNCE_MS = 600;
+const STORAGE_KEY = 'bwais_settings_v1';
+
+const BASE_LAYERS = {
+  osm: {
+    label: 'OpenStreetMap',
+    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    opts: { maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>-bidragsytere' }
+  },
+  sjokart: {
+    label: 'Sjøkart (Kartverket)',
+    url: 'https://cache.kartverket.no/v1/wmts/1.0.0/sjokartraster/default/webmercator/{z}/{y}/{x}.png',
+    opts: { maxZoom: 18, attribution: '© <a href="https://www.kartverket.no/">Kartverket</a>' }
+  },
+  topo: {
+    label: 'Topo (Kartverket)',
+    url: 'https://cache.kartverket.no/v1/wmts/1.0.0/topo/default/webmercator/{z}/{y}/{x}.png',
+    opts: { maxZoom: 18, attribution: '© <a href="https://www.kartverket.no/">Kartverket</a>' }
+  }
+};
+const SEAMARKS = {
+  url: 'https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png',
+  opts: { maxZoom: 18, attribution: '© <a href="https://www.openseamap.org/">OpenSeaMap</a>' }
+};
+const DATA_ATTRIBUTION = 'AIS: <a href="https://www.barentswatch.no/">Kystverket/BarentsWatch</a> (NLOD) · Ikke for navigasjon';
+
+// Same groups and colours as AisShipType.cls (the API sends category and color).
+const LEGEND = [
+  ['#2e844a', 'Fiske'], ['#0b5cab', 'Passasjer'], ['#5c7a2c', 'Last'], ['#ba0517', 'Tank'],
+  ['#dd7a01', 'Los/SAR/slep'], ['#8c4fd6', 'Fritid/seil'], ['#747474', 'Annet']
+];
+
+// ---------- State ----------
+
+const state = {
+  query: '',
+  results: [],
+  selected: null,
+  msg: null,          // { text, error }
+  loading: 0,
+  showSettings: false,
+  settings: loadSettings(),
+  areaInfo: ''
+};
+
+function defaultSettings() {
+  return { base: 'osm', seamarks: true, showArea: false, onlyMoving: false, showTrack: false, autoRefresh: false, view: null };
+}
+
+function loadSettings() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? { ...defaultSettings(), ...JSON.parse(raw) } : defaultSettings();
+  } catch {
+    return defaultSettings();
+  }
+}
+
+function saveSettings() {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state.settings)); } catch { /* storage may be blocked */ }
+}
+
+// ---------- Helpers ----------
+
+const $ = (id) => document.getElementById(id);
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+}
+
+function fmt(n, digits = 1) {
+  return n === null || n === undefined ? '–' : Number(n).toLocaleString('nb-NO', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+
+function displayName(v) {
+  return v.name ? v.name : `(uten navn) ${v.mmsi}`;
+}
+
+function timeLabel(iso) {
+  if (!iso) return '–';
+  const d = new Date(iso);
+  const mins = Math.round((Date.now() - d.getTime()) / 60000);
+  const ago = mins < 1 ? 'nå nettopp' : mins < 60 ? `${mins} min siden` : mins < 1440 ? `${Math.round(mins / 60)} t siden` : `${Math.round(mins / 1440)} d siden`;
+  return `${d.toLocaleString('nb-NO', { dateStyle: 'short', timeStyle: 'short' })} (${ago})`;
+}
+
+async function api(path) {
+  state.loading++;
+  render();
+  try {
+    let res;
+    try {
+      res = await fetch(API + path, { cache: 'no-store' });
+    } catch {
+      throw new Error('Fikk ikke kontakt med AIS-tjenesten. Sjekk nettet.');
+    }
+    let body = null;
+    try { body = await res.json(); } catch { /* not JSON */ }
+    if (!res.ok) {
+      const text = (body && (body.error || (Array.isArray(body) && body[0] && body[0].message))) || `HTTP ${res.status}`;
+      const err = new Error(text);
+      err.status = res.status;
+      throw err;
+    }
+    return body;
+  } finally {
+    state.loading--;
+    render();
+  }
+}
+
+function setMsg(text, error = false) {
+  state.msg = text ? { text, error } : null;
+  render();
+}
+
+// ---------- Map ----------
+
+let map, baseLayer, seamarkLayer, areaLayer, vesselMarker, trackLine;
+const baseLayers = {};
+
+function initMap() {
+  if (!window.L) {
+    setMsg('Klarte ikke å laste kartbiblioteket (Leaflet). Sjekk nettet og last siden på nytt.', true);
+    return;
+  }
+  const v = state.settings.view;
+  map = L.map('map', { zoomControl: false }).setView(v ? [v.lat, v.lon] : [63.5, 10.5], v ? v.zoom : 5);
+  L.control.zoom({ position: 'bottomright' }).addTo(map);
+  L.control.scale({ imperial: false, position: 'bottomright' }).addTo(map);
+  map.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>');
+  map.attributionControl.addAttribution(DATA_ATTRIBUTION);
+
+  for (const [key, def] of Object.entries(BASE_LAYERS)) baseLayers[key] = L.tileLayer(def.url, def.opts);
+  seamarkLayer = L.tileLayer(SEAMARKS.url, SEAMARKS.opts);
+  applyLayers();
+
+  areaLayer = L.layerGroup().addTo(map);
+  map.on('moveend', () => {
+    const c = map.getCenter();
+    state.settings.view = { lat: +c.lat.toFixed(5), lon: +c.lng.toFixed(5), zoom: map.getZoom() };
+    saveSettings();
+    scheduleAreaLoad();
+  });
+}
+
+function applyLayers() {
+  if (!map) return;
+  const next = baseLayers[state.settings.base] || baseLayers.osm;
+  if (baseLayer !== next) {
+    if (baseLayer) baseLayer.remove();
+    baseLayer = next.addTo(map);
+    baseLayer.bringToBack();
+  }
+  if (state.settings.seamarks && !map.hasLayer(seamarkLayer)) seamarkLayer.addTo(map);
+  if (!state.settings.seamarks && map.hasLayer(seamarkLayer)) seamarkLayer.remove();
+}
+
+function arrowIcon(v, size, color, selected) {
+  const html = v.moving || selected
+    ? `<svg width="${size}" height="${size}" viewBox="0 0 28 28" style="transform: rotate(${v.rotation || 0}deg)">` +
+      `<path d="M14 2 L22 24 L14 19 L6 24 Z" fill="${color}" stroke="#fff" stroke-width="${selected ? 1.5 : 2}"/></svg>`
+    : `<svg width="${size}" height="${size}" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4" fill="${color}" stroke="#fff" stroke-width="1"/></svg>`;
+  return L.divIcon({ html, className: 'vessel-icon', iconSize: [size, size], iconAnchor: [size / 2, size / 2] });
+}
+
+function drawVessel(zoom) {
+  const v = state.selected;
+  if (!map || !v) return;
+  if (v.lat == null || v.lon == null) {
+    setMsg('Fartøyet har ingen gyldig posisjon.', true);
+    return;
+  }
+  const icon = arrowIcon(v, 28, getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(), true);
+  if (vesselMarker) {
+    vesselMarker.setLatLng([v.lat, v.lon]).setIcon(icon);
+  } else {
+    vesselMarker = L.marker([v.lat, v.lon], { icon, zIndexOffset: 1000, title: displayName(v) }).addTo(map);
+  }
+  if (zoom) map.setView([v.lat, v.lon], Math.max(map.getZoom(), 12));
+}
+
+function clearVessel() {
+  if (vesselMarker) { vesselMarker.remove(); vesselMarker = null; }
+  if (trackLine) { trackLine.remove(); trackLine = null; }
+}
+
+// ---------- Search and selection ----------
+
+async function search(q) {
+  q = (q || '').trim();
+  state.query = q;
+  if (q.length < 2) { setMsg('Skriv minst 2 tegn.', true); return; }
+  setMsg(/^\d{9}$/.test(q) ? 'Søker …' : 'Søker blant alle fartøy, det tar noen sekunder …');
+  state.results = [];
+  try {
+    const { vessels } = await api('/search?q=' + encodeURIComponent(q));
+    if (vessels.length === 0) {
+      setMsg('Fant ingen fartøy. Fartøyet må ha sendt AIS nylig og være innen Kystverkets dekning.', true);
+    } else if (vessels.length === 1) {
+      setMsg(null);
+      select(vessels[0], true);
+    } else {
+      state.results = vessels;
+      setMsg(null);
+    }
+  } catch (e) {
+    setMsg(e.message, true);
+  }
+}
+
+function select(v, zoom) {
+  state.selected = v;
+  state.results = [];
+  setHash(v.mmsi);
+  drawVessel(zoom);
+  render();
+  if (state.settings.showTrack) loadTrack(false);
+  scheduleTimers();
+}
+
+function deselect() {
+  state.selected = null;
+  clearVessel();
+  setHash(null);
+  scheduleTimers();
+  render();
+}
+
+async function refreshSelected() {
+  const v = state.selected;
+  if (!v) return;
+  try {
+    const fresh = await api('/vessels/' + v.mmsi);
+    if (state.selected && state.selected.mmsi === fresh.mmsi) {
+      state.selected = fresh;
+      drawVessel(false);
+      render();
+    }
+    if (state.settings.showTrack) await loadTrack(false);
+  } catch (e) {
+    setMsg(e.status === 404 ? 'Fartøyet har ikke sendt AIS nylig.' : e.message, true);
+  }
+}
+
+async function loadTrack(fit) {
+  const v = state.selected;
+  if (!v || !map) return;
+  try {
+    const { points } = await api(`/vessels/${v.mmsi}/track`);
+    if (!state.selected || state.selected.mmsi !== v.mmsi || !state.settings.showTrack) return;
+    const latlngs = points.map((p) => [p.lat, p.lon]);
+    if (trackLine) trackLine.remove();
+    trackLine = L.polyline(latlngs, { color: '#0b5cab', weight: 3, opacity: .8 }).addTo(map);
+    if (latlngs.length === 0) setMsg('Ingen sporpunkter siste 24 timer.', true);
+    else if (fit && latlngs.length > 1) map.fitBounds(trackLine.getBounds(), { padding: [40, 40] });
+  } catch (e) {
+    setMsg(e.message, true);
+  }
+}
+
+// ---------- Vessels in view ----------
+
+let areaDebounce, areaRequestId = 0;
+
+function scheduleAreaLoad() {
+  if (!state.settings.showArea) return;
+  clearTimeout(areaDebounce);
+  areaDebounce = setTimeout(loadArea, AREA_DEBOUNCE_MS);
+}
+
+async function loadArea() {
+  if (!state.settings.showArea || !map) return;
+  if (map.getZoom() < AREA_MIN_ZOOM) {
+    areaLayer.clearLayers();
+    state.areaInfo = 'Zoom inn for å se fartøy i utsnittet.';
+    render();
+    return;
+  }
+  const b = map.getBounds();
+  const id = ++areaRequestId;
+  state.areaInfo = 'Henter fartøy …';
+  render();
+  const qs = new URLSearchParams({
+    south: b.getSouth().toFixed(4), west: b.getWest().toFixed(4),
+    north: b.getNorth().toFixed(4), east: b.getEast().toFixed(4), maxAge: '60'
+  });
+  if (state.settings.onlyMoving) qs.set('moving', 'true');
+  try {
+    const res = await api('/area?' + qs);
+    if (id !== areaRequestId || !state.settings.showArea) return; // a newer request is on its way
+    drawArea(res.vessels);
+    state.areaInfo = res.truncated
+      ? `Viser ${res.vessels.length} av ${res.totalInView} fartøy. Zoom inn for å se alle.`
+      : `${res.vessels.length} fartøy i utsnittet (sendt AIS siste time).`;
+  } catch (e) {
+    if (id === areaRequestId) state.areaInfo = e.message;
+  }
+  render();
+}
+
+function drawArea(vessels) {
+  areaLayer.clearLayers();
+  for (const v of vessels) {
+    if (state.selected && v.mmsi === state.selected.mmsi) continue; // drawn as the selected vessel
+    const size = v.moving ? 18 : 10;
+    L.marker([v.lat, v.lon], { icon: arrowIcon(v, size, v.color, false), title: displayName(v) })
+      .on('click', () => select(v, false))
+      .addTo(areaLayer);
+  }
+}
+
+function clearArea() {
+  areaRequestId++;
+  if (areaLayer) areaLayer.clearLayers();
+  state.areaInfo = '';
+}
+
+// ---------- Timers (paused while the app is hidden) ----------
+
+let selectedTimer, areaTimer;
+
+function scheduleTimers() {
+  clearInterval(selectedTimer);
+  clearInterval(areaTimer);
+  selectedTimer = areaTimer = undefined;
+  if (document.hidden) return;
+  if (state.selected && state.settings.autoRefresh) selectedTimer = setInterval(refreshSelected, REFRESH_MS);
+  if (state.settings.showArea) areaTimer = setInterval(loadArea, REFRESH_MS);
+}
+
+document.addEventListener('visibilitychange', () => {
+  scheduleTimers();
+  if (!document.hidden) {
+    // Catch up after the app has been in the background.
+    if (state.selected && state.settings.autoRefresh) refreshSelected();
+    if (state.settings.showArea) loadArea();
+  }
+});
+
+// ---------- URL hash (#<mmsi> opens a vessel) ----------
+
+function setHash(mmsi) {
+  history.replaceState(null, '', mmsi ? '#' + mmsi : location.pathname + location.search);
+}
+
+async function openFromHash() {
+  const m = location.hash.match(/^#(\d{9})$/);
+  if (!m || (state.selected && String(state.selected.mmsi) === m[1])) return;
+  try {
+    select(await api('/vessels/' + m[1]), true);
+  } catch (e) {
+    setMsg(e.status === 404 ? `Fant ikke fartøy med MMSI ${m[1]}.` : e.message, true);
+  }
+}
+window.addEventListener('hashchange', openFromHash);
+
+// ---------- Render ----------
+
+function render() {
+  const s = state;
+
+  $('msg').hidden = !s.msg;
+  if (s.msg) {
+    $('msg').textContent = s.msg.text;
+    $('msg').className = 'card' + (s.msg.error ? ' error' : '');
+  }
+
+  $('resultsCard').hidden = s.results.length < 2;
+  $('resultsLabel').textContent = `${s.results.length} treff${s.results.length >= 30 ? ' (viser de 30 første)' : ''}. Velg et fartøy:`;
+  $('results').innerHTML = s.results.map((v, i) =>
+    `<li><button type="button" data-i="${i}">` +
+    `<div class="r-name"><span class="dot" style="background:${escapeHtml(v.color)}"></span>${escapeHtml(displayName(v))}</div>` +
+    `<div class="r-meta">MMSI ${v.mmsi} · ${escapeHtml(v.typeLabel)} · ${v.moving ? fmt(v.speed) + ' kn' : 'ligger stille'}</div>` +
+    `</button></li>`).join('');
+
+  $('searchBtn').disabled = s.loading > 0;
+  $('spinner').hidden = s.loading === 0;
+
+  // Settings
+  $('settings').hidden = !s.showSettings;
+  $('settingsBtn').setAttribute('aria-expanded', String(s.showSettings));
+  $('showArea').checked = s.settings.showArea;
+  $('onlyMoving').checked = s.settings.onlyMoving;
+  $('onlyMoving').disabled = !s.settings.showArea;
+  $('seamarks').checked = s.settings.seamarks;
+  $('areaInfo').textContent = s.settings.showArea ? s.areaInfo : '';
+  $('legend').hidden = !s.settings.showArea;
+  $('baseLayers').innerHTML = Object.entries(BASE_LAYERS).map(([key, def]) =>
+    `<label class="radio"><input type="radio" name="base" value="${key}"${s.settings.base === key ? ' checked' : ''}> ${escapeHtml(def.label)}</label>`
+  ).join('');
+
+  // Details
+  const v = s.selected;
+  $('details').hidden = !v;
+  if (v) {
+    $('dName').textContent = displayName(v);
+    $('dSub').textContent = `MMSI ${v.mmsi} · ${v.typeLabel}`;
+    const rows = [
+      ['Fart', v.speed != null ? fmt(v.speed) + ' kn' : '–'],
+      ['Kurs (COG)', v.course != null ? fmt(v.course, 0) + '°' : '–'],
+      ['Baug (heading)', v.heading != null ? v.heading + '°' : '–'],
+      ['Posisjon', `${fmt(v.lat, 5)}, ${fmt(v.lon, 5)}`],
+      ['Sist mottatt', timeLabel(v.msgtime)]
+    ];
+    $('dList').innerHTML = rows.map(([k, val]) => `<dt>${k}</dt><dd>${escapeHtml(val)}</dd>`).join('');
+    $('showTrack').checked = s.settings.showTrack;
+    $('autoRefresh').checked = s.settings.autoRefresh;
+    $('refreshBtn').disabled = s.loading > 0;
+  }
+}
+
+// ---------- Events ----------
+
+function bind() {
+  $('legend').innerHTML = LEGEND.map(([c, t]) => `<span><span class="dot" style="background:${c}"></span>${t}</span>`).join('');
+
+  $('searchForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    $('q').blur(); // hides the keyboard on phones
+    search($('q').value);
+  });
+  $('results').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-i]');
+    if (btn) select(state.results[Number(btn.dataset.i)], true);
+  });
+  $('settingsBtn').addEventListener('click', () => { state.showSettings = !state.showSettings; render(); });
+
+  $('showArea').addEventListener('change', (e) => {
+    state.settings.showArea = e.target.checked;
+    saveSettings();
+    if (state.settings.showArea) loadArea(); else clearArea();
+    scheduleTimers();
+    render();
+  });
+  $('onlyMoving').addEventListener('change', (e) => {
+    state.settings.onlyMoving = e.target.checked;
+    saveSettings();
+    loadArea();
+  });
+  $('seamarks').addEventListener('change', (e) => {
+    state.settings.seamarks = e.target.checked;
+    saveSettings();
+    applyLayers();
+  });
+  $('baseLayers').addEventListener('change', (e) => {
+    if (e.target.name !== 'base') return;
+    state.settings.base = e.target.value;
+    saveSettings();
+    applyLayers();
+  });
+
+  $('closeDetails').addEventListener('click', deselect);
+  $('refreshBtn').addEventListener('click', refreshSelected);
+  $('showTrack').addEventListener('change', (e) => {
+    state.settings.showTrack = e.target.checked;
+    saveSettings();
+    if (state.settings.showTrack) loadTrack(true);
+    else if (trackLine) { trackLine.remove(); trackLine = null; }
+  });
+  $('autoRefresh').addEventListener('change', (e) => {
+    state.settings.autoRefresh = e.target.checked;
+    saveSettings();
+    scheduleTimers();
+  });
+}
+
+// ---------- Start ----------
+
+bind();
+initMap();
+render();
+openFromHash();
+if (state.settings.showArea) loadArea();
+scheduleTimers();
+
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  navigator.serviceWorker.register('sw.js').catch(() => { /* offline shell is optional */ });
+}
+</script>
+</body>
+</html>
